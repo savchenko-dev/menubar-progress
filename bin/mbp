@@ -91,6 +91,9 @@ def cmd_stop(args):
     pid = app_pid()
     if pid:
         os.kill(pid, signal.SIGTERM)
+        for path in STATE_DIR.glob('*.json'):
+            if path.is_file() or path.is_symlink():
+                path.unlink(missing_ok=True)
     APP_PID.unlink(missing_ok=True)
     print('mbp: stopped')
 
@@ -243,7 +246,7 @@ def main():
     sub = parser.add_subparsers(dest='cmd', required=True)
 
     sub.add_parser('start', help='build (if needed) and launch the menu bar app').set_defaults(func=cmd_start)
-    sub.add_parser('stop', help='quit the menu bar app').set_defaults(func=cmd_stop)
+    sub.add_parser('stop', help='quit the menu bar app and clear task states').set_defaults(func=cmd_stop)
     sub.add_parser('status', help='is the app running').set_defaults(func=cmd_status)
     sub.add_parser('build', help='compile the app').set_defaults(func=lambda a: build())
 

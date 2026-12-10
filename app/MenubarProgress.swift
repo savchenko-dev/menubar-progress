@@ -63,7 +63,7 @@ func badge(_ item: Item) -> String {
     }
 }
 
-final class Controller: NSObject {
+final class Controller: NSObject, NSApplicationDelegate {
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var timer: Timer?
 
@@ -79,6 +79,13 @@ final class Controller: NSObject {
         let items = loadItems()
         statusItem.button?.title = title(for: items)
         statusItem.menu = menu(for: items)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: stateDir, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "json" {
+            _ = unlink(file.path)
+        }
     }
 
     func title(for items: [Item]) -> String {
@@ -157,5 +164,6 @@ let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAll
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let controller = Controller()
+app.delegate = controller
 controller.start()
 app.run()
