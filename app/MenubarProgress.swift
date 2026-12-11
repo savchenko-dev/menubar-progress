@@ -4,7 +4,6 @@ struct Item: Decodable {
     let id: String
     var title: String?
     var group: String?
-    var icon: String?
     var state: String?
     var done: Double?
     var total: Double?
@@ -26,7 +25,7 @@ struct Item: Decodable {
     }
 
     var isStale: Bool {
-        guard state == "running", let updated else { return false }
+        guard state == "running" || state == nil, let updated else { return false }
         return Date().timeIntervalSince1970 - updated > 600
     }
 }
@@ -45,30 +44,24 @@ func loadItems() -> [Item] {
             items.append(item)
         }
     }
-    return items.sorted { ($0.group ?? "", $0.id) < ($1.group ?? "", $1.id) }
-}
-
-func bar(_ fraction: Double, width: Int = 12) -> String {
-    let filled = Int((fraction * Double(width)).rounded())
-    return String(repeating: "▓", count: filled) + String(repeating: "░", count: width - filled)
-}
-
-func badge(_ item: Item) -> String {
-    if item.isStale { return "⏸" }
-    switch item.state {
-    case "ok": return "✅"
-    case "fail": return "❌"
-    case "wait": return "⏳"
-    default: return "▶︎"
+    return items.sorted {
+        let first = $0.updated ?? 0
+        let second = $1.updated ?? 0
+        return first == second ? $0.id < $1.id : first > second
     }
 }
 
-final class Controller: NSObject, NSApplicationDelegate {
+final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let statusMenu = NSMenu()
+    var items: [Item] = []
     var timer: Timer?
 
     func start() {
-        statusItem.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        statusItem.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        statusItem.button?.imagePosition = .imageLeading
+        statusMenu.delegate = self
+        statusItem.menu = statusMenu
         refresh()
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer, forMode: .common)
@@ -76,9 +69,22 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     func refresh() {
-        let items = loadItems()
-        statusItem.button?.title = title(for: items)
-        statusItem.menu = menu(for: items)
+        items = loadItems()
+        let failed = items.filter { $0.state == "fail" }.count
+        let active = items.filter { !$0.isFinished }
+        var summary: [String] = []
+        if failed > 0 { summary.append("\(failed) failed") }
+        if let item = active.first, active.count == 1, item.state != "wait", !item.isStale,
+           let fraction = item.fraction {
+            summary.append("1 active (\(Int(fraction * 100))%)")
+        } else if !active.isEmpty {
+            summary.append("\(active.count) active")
+        }
+        let title = summary.joined(separator: " · ")
+        let symbol = failed > 0 ? "exclamationmark.circle" : "list.bullet"
+        statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        statusItem.button?.title = title
+        statusItem.button?.setAccessibilityLabel(title.isEmpty ? "Task progress" : "Task progress, \(title)")
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -88,64 +94,125 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
-    func title(for items: [Item]) -> String {
-        if items.isEmpty { return "◌" }
-        var parts: [String] = []
-        for (group, members) in Dictionary(grouping: items, by: { $0.group ?? "" }).sorted(by: { $0.key < $1.key }) {
-            let icon = members.first(where: { $0.icon != nil })?.icon ?? (group.isEmpty ? "●" : String(group.prefix(1)))
-            let finished = members.filter { $0.state == "ok" }.count
-            let failed = members.contains { $0.state == "fail" } ? "❌" : ""
-            let running = members.filter { $0.state == "running" || $0.state == nil }
-            let fractions = running.compactMap(\.fraction)
-            let percent = fractions.isEmpty ? "" : " \(Int(fractions.reduce(0, +) / Double(fractions.count) * 100))%"
-            parts.append("\(icon)\(finished)/\(members.count)\(percent)\(failed)")
-        }
-        return parts.joined(separator: "  ")
-    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.autoenablesItems = false
+        let failures = items.filter { $0.state == "fail" }
+        let active = items.filter { !$0.isFinished }
+        let completed = items.filter { $0.state == "ok" }
+        addSection("Failures", items: failures, to: menu)
+        addSection("Active", items: active, to: menu)
 
-    func menu(for items: [Item]) -> NSMenu {
-        let menu = NSMenu()
-        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        var lastGroup: String?
-        for item in items {
-            let group = item.group ?? ""
-            if group != lastGroup {
-                if lastGroup != nil { menu.addItem(.separator()) }
-                if !group.isEmpty {
-                    let header = NSMenuItem(title: "\(item.icon ?? "") \(group)", action: nil, keyEquivalent: "")
-                    header.isEnabled = false
-                    menu.addItem(header)
-                }
-                lastGroup = group
-            }
-            var line = "\(badge(item)) \((item.title ?? item.id).padding(toLength: 12, withPad: " ", startingAt: 0))"
-            if let fraction = item.fraction, !item.isFinished {
-                line += " \(bar(fraction)) \(String(format: "%3d%%", Int(fraction * 100)))"
-            }
-            if let text = item.text, !text.isEmpty { line += "  \(text)" }
-            let entry = NSMenuItem(title: line, action: #selector(openPath(_:)), keyEquivalent: "")
-            entry.attributedTitle = NSAttributedString(string: line, attributes: [.font: font])
-            entry.target = self
-            entry.representedObject = item.open
-            entry.isEnabled = item.open != nil
+        if !completed.isEmpty {
+            if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+            let history = NSMenu()
+            history.autoenablesItems = false
+            for item in completed { history.addItem(taskEntry(item)) }
+            let entry = NSMenuItem(title: "Completed (\(completed.count))", action: nil, keyEquivalent: "")
+            entry.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
+            entry.submenu = history
             menu.addItem(entry)
         }
+
         if items.isEmpty {
-            let empty = NSMenuItem(title: "No tasks in \(stateDir.path)", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            menu.addItem(empty)
+            menu.addItem(sectionHeader("No tasks"))
         }
+
         menu.addItem(.separator())
-        let clear = NSMenuItem(title: "Clear finished", action: #selector(clearFinished), keyEquivalent: "")
-        clear.target = self
-        menu.addItem(clear)
-        menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        return menu
+        if !failures.isEmpty || !completed.isEmpty {
+            let clear = NSMenuItem(title: "Clear finished", action: #selector(clearFinished), keyEquivalent: "")
+            clear.target = self
+            menu.addItem(clear)
+        }
+        let quit = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+        menu.addItem(quit)
+    }
+
+    func addSection(_ title: String, items: [Item], to menu: NSMenu) {
+        guard !items.isEmpty else { return }
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+        menu.addItem(sectionHeader(title))
+        for item in items { menu.addItem(taskEntry(item)) }
+    }
+
+    func sectionHeader(_ title: String) -> NSMenuItem {
+        if #available(macOS 14, *) {
+            return .sectionHeader(title: title)
+        }
+        let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        return header
+    }
+
+    func taskEntry(_ item: Item) -> NSMenuItem {
+        let title = item.title.flatMap { $0.isEmpty ? nil : $0 } ?? item.id
+        let symbol: String
+        let status: String?
+        switch item.state {
+        case "fail":
+            symbol = "exclamationmark.circle.fill"
+            status = nil
+        case "ok":
+            symbol = "checkmark.circle"
+            status = nil
+        case "wait":
+            symbol = "hourglass"
+            status = "Waiting"
+        default:
+            if item.isStale {
+                symbol = "pause.circle"
+                status = "No recent update"
+            } else {
+                symbol = "play.circle"
+                status = item.fraction == nil ? "Running" : nil
+            }
+        }
+
+        var details = [status].compactMap { $0 }
+        if !item.isFinished, let fraction = item.fraction {
+            details.append("\(Int(fraction * 100))%")
+        }
+        if let group = item.group, !group.isEmpty, !title.hasPrefix(group + "-"), title != group {
+            details.append(group)
+        }
+        let message = item.text?.split(whereSeparator: \.isNewline).joined(separator: " ") ?? ""
+        if !message.isEmpty {
+            details.append(message.count > 56 ? String(message.prefix(55)) + "…" : message)
+        }
+
+        let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let label = NSMutableAttributedString(string: title, attributes: [
+            .font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.labelColor
+        ])
+        if !details.isEmpty {
+            label.append(NSAttributedString(string: "   " + details.joined(separator: " · "), attributes: [
+                .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor
+            ]))
+        }
+        entry.attributedTitle = label
+        entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: status ?? item.state ?? "Running")
+        entry.toolTip = ([title, item.id, item.group, item.text].compactMap { $0 }
+            .reduce(into: [String]()) { lines, line in
+                if !line.isEmpty, !lines.contains(line) { lines.append(line) }
+            }).joined(separator: "\n")
+        if let path = item.open, !path.isEmpty {
+            entry.action = #selector(openPath(_:))
+            entry.target = self
+            entry.representedObject = path
+        } else {
+            entry.isEnabled = false
+        }
+        return entry
     }
 
     @objc func openPath(_ sender: NSMenuItem) {
         guard let path = sender.representedObject as? String else { return }
-        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        if let url = URL(string: path), let scheme = url.scheme, ["http", "https", "file"].contains(scheme.lowercased()) {
+            NSWorkspace.shared.open(url)
+        } else {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        }
     }
 
     @objc func clearFinished() {

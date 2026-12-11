@@ -6,8 +6,9 @@ description: Show the progress of long-running work (builds, crawls, data jobs, 
 # Report long-running work to the menu bar
 
 The user cannot see your background processes. One line in the menu bar
-(`🎃 2/6 41%`) answers "how is it going?" before they ask. Each task is one JSON
-file; the `mbp` CLI writes it, a tiny menu bar app renders all of them.
+(`1 failed · 2 active`) summarizes the work. The menu shows failures and active
+tasks, with successful tasks under Completed. The `mbp` CLI writes one JSON file
+per task for the menu bar app to read.
 
 ## How
 
@@ -19,13 +20,13 @@ file; the `mbp` CLI writes it, a tiny menu bar app renders all of them.
    - **A command with a clear end**: wrap it. Running → ok/fail by exit code.
 
      ```bash
-     ${CLAUDE_PLUGIN_ROOT}/bin/mbp wrap build --group ci --icon 🔨 -- make -j4
+     ${CLAUDE_PLUGIN_ROOT}/bin/mbp wrap build --group ci -- make -j4
      ```
 
    - **A process that logs progress** (`123/4567`, `42%`, JSON events): follow its log in the background.
 
      ```bash
-     ${CLAUDE_PLUGIN_ROOT}/bin/mbp tail crawl /tmp/crawl.log --group crawl --icon 🕷 \
+     ${CLAUDE_PLUGIN_ROOT}/bin/mbp tail crawl /tmp/crawl.log --group crawl \
        --pattern '(?P<done>\d+)/(?P<total>\d+)' --ok 'finished' --fail 'ERROR' --pid <pid>
      ```
 
@@ -37,15 +38,15 @@ file; the `mbp` CLI writes it, a tiny menu bar app renders all of them.
      ```
 
    - **Anything else**: a feeder script that writes `$MBP_DIR/<id>.json` (schema below) is fine.
-3. Tell the user in one line what is on the menu bar (group, icon).
+3. Tell the user in one line which task to look for in the menu.
 
 ## Rules
 
-- One `--group` per job, one task per parallel unit (journal, shard, service). The menu bar shows
-  `<icon><finished>/<count> <avg %>` per group, so 2-8 tasks in a group read best.
+- Use `--group` for context and one task per parallel unit (journal, shard, service).
+  Give the task a readable ID or pass `--title` for its display name.
 - `--open` a log file or URL, so a click on the menu item shows details.
 - Finish every task: `mbp ok` / `mbp fail` (or `wrap`/`tail` do it). A running task with no
-  update for 10 minutes is shown as stale (⏸), which is a signal, not a state to leave behind.
+  update for 10 minutes is marked as having no recent update, which is a signal, not a state to leave behind.
 - `--ttl` on finished tasks keeps the menu clean; `mbp clear --finished` drops them now.
 - Never put secrets into `--text`: the state dir is plain files.
 
@@ -54,7 +55,7 @@ file; the `mbp` CLI writes it, a tiny menu bar app renders all of them.
 `$MBP_DIR` (default `~/.local/state/mbp`), one `<id>.json` per task:
 
 ```json
-{"id": "kit", "title": "kit", "group": "pumpkins", "icon": "🎃", "state": "running",
+{"id": "kit", "title": "kit", "group": "pumpkins", "state": "running",
  "done": 326, "total": 403, "text": "crawl · ~5m left", "open": "/tmp/kit.log",
  "ttl": 3600, "updated": 1763895000}
 ```

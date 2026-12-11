@@ -229,8 +229,8 @@ def pid_alive(pid):
 
 def add_fields(parser, with_state=True):
     parser.add_argument('--title', help='label in the menu (default: id)')
-    parser.add_argument('--group', help='group tasks under one header and one menu bar counter')
-    parser.add_argument('--icon', help='emoji or short text shown in the menu bar for the group')
+    parser.add_argument('--group', help='context shown next to the task')
+    parser.add_argument('--icon', help='legacy icon metadata')
     if with_state:
         parser.add_argument('--state', choices=STATES)
     parser.add_argument('--done', type=float)
